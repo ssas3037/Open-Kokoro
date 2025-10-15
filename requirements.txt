@@ -1,0 +1,1 @@
+pip install kokoro soundfile torch fastapi uvicorn pytest
