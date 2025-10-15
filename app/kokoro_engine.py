@@ -121,15 +121,24 @@ class KokoroTTS:
             duration_ms = (len(combined_audio) / sample_rate) * 1000
 
             # Convert to bytes (WAV format)
-            with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as temp_file:
-                sf.write(temp_file.name, combined_audio, sample_rate)
-                with open(temp_file.name, 'rb') as f:
+            temp_fd, temp_path = tempfile.mkstemp(suffix='.wav')
+            try:
+                # Write audio data to temporary file
+                sf.write(temp_path, combined_audio, sample_rate)
+
+                # Read the file content
+                with open(temp_path, 'rb') as f:
                     audio_bytes = f.read()
 
-                # Clean up temp file
-                os.unlink(temp_file.name)
-
-            return audio_bytes, duration_ms
+                return audio_bytes, duration_ms
+            finally:
+                # Clean up temporary file
+                try:
+                    os.close(temp_fd)
+                    os.unlink(temp_path)
+                except OSError:
+                    # File may already be deleted or inaccessible
+                    pass
 
         except Exception as e:
             logger.error(f"TTS generation failed: {e}")

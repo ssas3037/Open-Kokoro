@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Optional, List
 from enum import Enum
 
 
@@ -59,8 +59,45 @@ class VoiceInfo(BaseModel):
     description: str
 
 
+class BatchTTSRequest(BaseModel):
+    """Request model for batch text-to-speech synthesis"""
+    requests: List[TTSRequest] = Field(..., min_items=1, max_items=50, description="Array of TTS requests")
+    zip_filename: Optional[str] = Field("tts_batch.zip", description="Name of the output ZIP file")
+
+    class Config:
+        """Pydantic configuration"""
+        schema_extra = {
+            "example": {
+                "requests": [
+                    {
+                        "text": "Hello, this is the first audio file.",
+                        "lang_code": "a",
+                        "voice": "af_heart",
+                        "speed": 1.0
+                    },
+                    {
+                        "text": "This is the second audio file with a different voice.",
+                        "lang_code": "a",
+                        "voice": "am_michael",
+                        "speed": 1.2
+                    }
+                ],
+                "zip_filename": "my_tts_files.zip"
+            }
+        }
+
+
 class LanguageInfo(BaseModel):
     """Information about a language"""
     code: str
     name: str
     description: str
+
+
+class BatchTTSResponse(BaseModel):
+    """Response model for batch TTS synthesis"""
+    success: bool
+    message: str
+    zip_file: str
+    total_files: int
+    total_duration_ms: float

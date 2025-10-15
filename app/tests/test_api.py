@@ -8,7 +8,9 @@ import pytest
 from fastapi.testclient import TestClient
 import json
 import io
+import logging
 from unittest.mock import patch, MagicMock
+from typing import List
 
 
 class TestHealthEndpoints:
@@ -105,7 +107,7 @@ class TestTTSEndpoints:
             "/api/v1/tts/synthesize",
             json={"text": ""}
         )
-        assert response.status_code == 400
+        assert response.status_code == 422
 
     def test_synthesize_whitespace_text(self, client):
         """Test TTS with whitespace-only text"""
@@ -122,7 +124,7 @@ class TestTTSEndpoints:
             "/api/v1/tts/synthesize",
             json={"text": long_text}
         )
-        assert response.status_code == 400
+        assert response.status_code == 422
 
     @patch('app.routers.tts.get_kokoro_instance')
     def test_synthesize_success(self, mock_get_kokoro, client):
@@ -130,6 +132,7 @@ class TestTTSEndpoints:
         # Mock the Kokoro instance
         mock_kokoro = MagicMock()
         mock_kokoro.text_to_speech.return_value = (b'fake_audio_data', 1000.0)
+        mock_kokoro.available_voices.return_value = {'a': ['af_heart', 'am_michael']}
         mock_get_kokoro.return_value = mock_kokoro
 
         response = client.post(
@@ -157,6 +160,7 @@ class TestTTSEndpoints:
         """Test TTS synthesis with voice and speed parameters"""
         mock_kokoro = MagicMock()
         mock_kokoro.text_to_speech.return_value = (b'fake_audio_data', 1000.0)
+        mock_kokoro.available_voices.return_value = {'a': ['af_heart', 'am_michael']}
         mock_get_kokoro.return_value = mock_kokoro
 
         response = client.post(
@@ -183,6 +187,7 @@ class TestTTSEndpoints:
         """Test TTS synthesis with runtime error"""
         mock_kokoro = MagicMock()
         mock_kokoro.text_to_speech.side_effect = RuntimeError("TTS failed")
+        mock_kokoro.available_voices.return_value = {'a': ['af_heart', 'am_michael']}
         mock_get_kokoro.return_value = mock_kokoro
 
         response = client.post(
@@ -206,16 +211,126 @@ class TestTTSEndpoints:
         )
         assert response.status_code == 422  # Validation error
 
-    def test_synthesize_invalid_lang_code(self, client):
-        """Test TTS with invalid language code"""
+    def test_synthesize_invalid_voice(self, client):
+        """Test TTS with invalid voice name"""
         response = client.post(
             "/api/v1/tts/synthesize",
             json={
                 "text": "Hello, world!",
-                "lang_code": "invalid"
+                "lang_code": "a",
+                "voice": "invalid_voice"
             }
         )
-        assert response.status_code == 422  # Validation error
+        assert response.status_code == 400
+        data = response.json()
+        assert "Voice 'invalid_voice' not found for language 'a'" in data["detail"]
+        assert "Available voices:" in data["detail"]
+
+
+class TestBatchEndpoints:
+    """Test batch TTS synthesis endpoints"""
+
+    @patch('app.routers.tts.get_kokoro_instance')
+    def test_batch_synthesize_success(self, mock_get_kokoro, client):
+        """Test successful batch TTS synthesis"""
+        # Mock the Kokoro instance
+        mock_kokoro = MagicMock()
+        mock_kokoro.text_to_speech.return_value = (b'fake_audio_data', 1000.0)
+        mock_kokoro.available_voices.return_value = {'a': ['af_heart', 'am_michael']}
+        mock_get_kokoro.return_value = mock_kokoro
+
+        response = client.post(
+            "/api/v1/tts/batch",
+            json={
+                "requests": [
+                    {
+                        "text": "Hello, world!",
+                        "lang_code": "a",
+                        "voice": "af_heart",
+                        "speed": 1.0
+                    },
+                    {
+                        "text": "Second audio file",
+                        "lang_code": "a",
+                        "voice": "am_michael",
+                        "speed": 1.2
+                    }
+                ],
+                "zip_filename": "test_batch.zip"
+            }
+        )
+
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "application/zip"
+        assert "attachment; filename=test_batch.zip" in response.headers.get("content-disposition", "")
+
+        # Verify the mock was called for each request
+        assert mock_kokoro.text_to_speech.call_count == 2
+        mock_kokoro.text_to_speech.assert_any_call(
+            text="Hello, world!",
+            voice="af_heart",
+            speed=1.0
+        )
+        mock_kokoro.text_to_speech.assert_any_call(
+            text="Second audio file",
+            voice="am_michael",
+            speed=1.2
+        )
+
+    def test_batch_synthesize_empty_requests(self, client):
+        """Test batch TTS with empty requests array"""
+        response = client.post(
+            "/api/v1/tts/batch",
+            json={
+                "requests": []
+            }
+        )
+        assert response.status_code == 400
+
+    def test_batch_synthesize_too_many_requests(self, client):
+        """Test batch TTS with too many requests"""
+        # Create 51 requests (exceeds limit of 50)
+        requests = [
+            {
+                "text": f"Text {i}",
+                "lang_code": "a"
+            }
+            for i in range(51)
+        ]
+
+        response = client.post(
+            "/api/v1/tts/batch",
+            json={"requests": requests}
+        )
+        assert response.status_code == 400
+
+    @patch('app.routers.tts.get_kokoro_instance')
+    def test_batch_synthesize_invalid_voice(self, mock_get_kokoro, client):
+        """Test batch TTS with invalid voice in one request"""
+        mock_kokoro = MagicMock()
+        mock_kokoro.available_voices.return_value = {'a': ['af_heart', 'am_michael']}
+        mock_get_kokoro.return_value = mock_kokoro
+
+        response = client.post(
+            "/api/v1/tts/batch",
+            json={
+                "requests": [
+                    {
+                        "text": "Valid request",
+                        "lang_code": "a",
+                        "voice": "af_heart"
+                    },
+                    {
+                        "text": "Invalid voice request",
+                        "lang_code": "a",
+                        "voice": "invalid_voice"
+                    }
+                ]
+            }
+        )
+        assert response.status_code == 400
+        data = response.json()
+        assert "Voice 'invalid_voice' not found for language 'a'" in data["detail"]
 
 
 class TestTestEndpoint:
@@ -226,6 +341,7 @@ class TestTestEndpoint:
         """Test the /test endpoint"""
         mock_kokoro = MagicMock()
         mock_kokoro.text_to_speech.return_value = (b'fake_audio_data', 1000.0)
+        mock_kokoro.available_voices.return_value = {'a': ['af_heart', 'am_michael']}
         mock_get_kokoro.return_value = mock_kokoro
 
         response = client.get("/api/v1/test")

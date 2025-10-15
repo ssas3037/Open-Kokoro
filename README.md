@@ -53,6 +53,36 @@ The API will be available at `http://localhost:8000` with interactive documentat
 
 ### Core Endpoints
 
+#### POST /api/v1/tts/batch
+Convert multiple texts to speech and return a ZIP file with all audio files.
+
+**Request Body:**
+```json
+{
+  "requests": [
+    {
+      "text": "Hello, this is the first audio file.",
+      "lang_code": "a",
+      "voice": "af_heart",
+      "speed": 1.0
+    },
+    {
+      "text": "This is the second audio file.",
+      "lang_code": "a",
+      "voice": "am_michael",
+      "speed": 1.2
+    }
+  ],
+  "zip_filename": "my_tts_files.zip"
+}
+```
+
+**Parameters:**
+- `requests` (array, required): Array of TTS requests (1-50 items)
+- `zip_filename` (string, optional): Name of the output ZIP file (default: "tts_batch.zip")
+
+**Response:** ZIP file containing WAV audio files named "001.wav", "002.wav", etc.
+
 #### POST /api/v1/tts/synthesize
 Convert text to speech and return WAV audio.
 
@@ -168,6 +198,35 @@ health = requests.get('http://localhost:8000/health')
 print(health.json())
 ```
 
+### Batch Synthesis Example
+
+```python
+# Batch TTS synthesis (multiple files in one ZIP)
+batch_response = requests.post('http://localhost:8000/api/v1/tts/batch',
+    json={
+        'requests': [
+            {
+                'text': 'Hello, this is the first audio file.',
+                'lang_code': 'a',
+                'voice': 'af_heart',
+                'speed': 1.0
+            },
+            {
+                'text': 'This is the second audio file.',
+                'lang_code': 'a',
+                'voice': 'am_michael',
+                'speed': 1.2
+            }
+        ],
+        'zip_filename': 'my_tts_files.zip'
+    }
+)
+
+# Save ZIP file
+with open('my_tts_files.zip', 'wb') as f:
+    f.write(batch_response.content)
+```
+
 ### cURL Examples
 
 ```bash
@@ -190,6 +249,73 @@ curl "http://localhost:8000/health"
 
 # Get all languages
 curl "http://localhost:8000/api/v1/languages"
+```
+
+### Batch Synthesis Example
+
+```bash
+# Batch TTS synthesis (multiple files in one ZIP)
+curl -X POST "http://localhost:8000/api/v1/tts/batch" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "requests": [
+      {
+        "text": "Hello, this is the first audio file.",
+        "lang_code": "a",
+        "voice": "af_heart",
+        "speed": 1.0
+      },
+      {
+        "text": "This is the second audio file with a different voice.",
+        "lang_code": "a",
+        "voice": "am_michael",
+        "speed": 1.2
+      }
+    ],
+    "zip_filename": "my_tts_files.zip"
+  }' \
+  --output my_tts_files.zip
+```
+
+### JavaScript Batch Example
+
+```javascript
+// Batch TTS synthesis
+const batchResponse = await fetch('http://localhost:8000/api/v1/tts/batch', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    requests: [
+      {
+        text: 'Hello, this is the first audio file.',
+        lang_code: 'a',
+        voice: 'af_heart',
+        speed: 1.0
+      },
+      {
+        text: 'This is the second audio file.',
+        lang_code: 'a',
+        voice: 'am_michael',
+        speed: 1.2
+      }
+    ],
+    zip_filename: 'my_tts_files.zip'
+  })
+});
+
+const zipBlob = await batchResponse.blob();
+
+// Save ZIP file
+const url = URL.createObjectURL(zipBlob);
+const a = document.createElement('a');
+a.href = url;
+a.download = 'my_tts_files.zip';
+document.body.appendChild(a);
+a.click();
+document.body.removeChild(a);
+URL.revokeObjectURL(url);
 ```
 
 ### JavaScript Example
@@ -275,6 +401,9 @@ pytest app/tests/test_api.py::TestHealthEndpoints -v
 
 # Test only TTS endpoints
 pytest app/tests/test_api.py::TestTTSEndpoints -v
+
+# Test only batch endpoints
+pytest app/tests/test_api.py::TestBatchEndpoints -v
 ```
 
 ## Configuration
@@ -297,6 +426,8 @@ MAX_TEXT_LENGTH=5000
 - **GPU Acceleration**: Automatic CUDA/MPS detection for faster synthesis
 - **Concurrent Requests**: Multiple requests are handled asynchronously
 - **Text Length**: Maximum 5000 characters per request for performance
+- **Batch Processing**: Maximum 50 requests per batch operation
+- **ZIP File Size**: Large batches may create substantial ZIP files
 
 ## Error Handling
 

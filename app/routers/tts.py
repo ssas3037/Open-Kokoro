@@ -5,14 +5,14 @@ Provides endpoints for TTS synthesis, voice management, and language support.
 """
 
 import logging
-import tempfile
-import os
-from typing import Dict, List
-from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse, JSONResponse
+import zipfile
 import io
+from typing import Dict, List
 
-from app.models import TTSRequest, TTSResponse, VoiceInfo, LanguageInfo
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse, JSONResponse
+
+from app.models import TTSRequest, TTSResponse, VoiceInfo, LanguageInfo, BatchTTSRequest, BatchTTSResponse
 from app.kokoro_engine import get_kokoro_instance, KokoroTTS
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,16 @@ async def synthesize_speech(request: TTSRequest):
         # Get or create Kokoro instance for the language
         kokoro = get_kokoro_instance(request.lang_code)
 
+        # Validate voice if provided
+        if request.voice:
+            available_voices = kokoro.available_voices().get(request.lang_code, [])
+            if request.voice not in available_voices:
+                available_voices_str = ", ".join(sorted(available_voices))
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Voice '{request.voice}' not found for language '{request.lang_code}'. Available voices: {available_voices_str}"
+                )
+
         # Generate speech
         logger.info(f"Generating TTS for text length: {len(request.text)}")
 
@@ -65,6 +75,9 @@ async def synthesize_speech(request: TTSRequest):
             }
         )
 
+    except HTTPException:
+        # Re-raise HTTP exceptions as they are already properly formatted
+        raise
     except ValueError as e:
         logger.warning(f"Validation error: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -73,7 +86,97 @@ async def synthesize_speech(request: TTSRequest):
         raise HTTPException(status_code=500, detail="TTS generation failed")
     except Exception as e:
         logger.error(f"Unexpected error in TTS synthesis: {e}")
-        raise HTTPException(status_code=500, detail="Internal server error")
+        raise HTTPException(status_code=500, detail=f"TTS test failed: {str(e)}")
+
+
+@router.post("/tts/batch")
+async def batch_synthesize_speech(request: BatchTTSRequest):
+    """
+    Convert multiple texts to speech and return a ZIP file with all audio files.
+
+    - **requests**: Array of TTS requests (1-50 items)
+    - **zip_filename**: Name of the output ZIP file (optional, default: "tts_batch.zip")
+
+    Each audio file in the ZIP will be named based on its index (e.g., "001.wav", "002.wav").
+    """
+    try:
+        # Validate batch size
+        if len(request.requests) > 50:
+            raise HTTPException(status_code=400, detail="Maximum 50 requests allowed in batch")
+
+        if len(request.requests) == 0:
+            raise HTTPException(status_code=400, detail="At least 1 request required")
+
+        total_duration_ms = 0.0
+        zip_buffer = io.BytesIO()
+
+        with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
+            for i, tts_request in enumerate(request.requests, 1):
+                try:
+                    # Get or create Kokoro instance for the language
+                    kokoro = get_kokoro_instance(tts_request.lang_code)
+
+                    # Validate voice if provided
+                    if tts_request.voice:
+                        available_voices = kokoro.available_voices().get(tts_request.lang_code, [])
+                        if tts_request.voice not in available_voices:
+                            available_voices_str = ", ".join(sorted(available_voices))
+                            raise HTTPException(
+                                status_code=400,
+                                detail=f"Voice '{tts_request.voice}' not found for language '{tts_request.lang_code}'. Available voices: {available_voices_str}"
+                            )
+
+                    # Generate speech
+                    logger.info(f"Generating TTS {i}/{len(request.requests)} for text length: {len(tts_request.text)}")
+
+                    audio_bytes, duration_ms = kokoro.text_to_speech(
+                        text=tts_request.text,
+                        voice=tts_request.voice,
+                        speed=tts_request.speed
+                    )
+
+                    total_duration_ms += duration_ms
+
+                    # Add to ZIP with zero-padded filename
+                    filename = f"{i:03d}.wav"
+                    zip_file.writestr(filename, audio_bytes)
+
+                    logger.info(f"Added {filename} to batch (duration: {duration_ms:.2f}ms)")
+
+                except HTTPException:
+                    # Re-raise HTTP exceptions as they are already properly formatted
+                    raise
+                except Exception as e:
+                    logger.error(f"Failed to process request {i}: {e}")
+                    # Continue with other requests, but track the error
+                    continue
+
+        # Check if any files were successfully added
+        if zip_buffer.tell() == 0:
+            raise HTTPException(status_code=500, detail="No audio files were successfully generated")
+
+        zip_buffer.seek(0)
+
+        # Return ZIP file as streaming response
+        def iter_zip():
+            yield zip_buffer.getvalue()
+
+        return StreamingResponse(
+            iter_zip(),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f"attachment; filename={request.zip_filename}",
+                "X-Total-Files": str(len(request.requests)),
+                "X-Total-Duration-MS": str(total_duration_ms)
+            }
+        )
+
+    except HTTPException:
+        # Re-raise HTTP exceptions as they are already properly formatted
+        raise
+    except Exception as e:
+        logger.error(f"Batch synthesis failed: {e}")
+        raise HTTPException(status_code=500, detail="Batch synthesis failed")
 
 
 @router.get("/voices", response_model=Dict[str, List[str]])
